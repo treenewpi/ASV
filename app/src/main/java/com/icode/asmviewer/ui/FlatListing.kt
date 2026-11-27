@@ -3,12 +3,15 @@ package com.icode.asmviewer.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.SystemClock
+import android.view.ViewConfiguration
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +26,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -105,7 +110,7 @@ fun FlatListing(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
             else -> rows.indexOfFirst { it.address == va }
         }
         if (index >= 0) {
-            listState.scrollToItem(index)
+            listState.scrollToItem(index, viewModel.listingRestoreOffset)
         }
     }
 
@@ -137,7 +142,7 @@ fun FlatListing(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
             }
             firstContent to selVisible
         }.collect { (anchor, selVisible) ->
-            viewModel.updateListingViewport(anchor, selVisible)
+            viewModel.updateListingViewport(anchor, selVisible, listState.firstVisibleItemScrollOffset)
         }
     }
 
@@ -167,14 +172,23 @@ fun FlatListing(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
 
     Column(modifier) {
         val fn = viewModel.selectedFunction
-        if (fn != null) {
-            Text(
-                stringResource(R.string.listing_selected_fn, fn.displayName, formatHex(fn.start, 8)),
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                    .testTag("listing_selected_fn"),
-            )
+        Row {
+            if (fn != null) {
+                Text(
+                    stringResource(R.string.listing_selected_fn, fn.displayName, formatHex(fn.start, 8)),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .testTag("listing_selected_fn"),
+                )
+            }
+            TextButton(
+                onClick = { viewModel.openDecompiler() },
+                modifier = Modifier.testTag("listing_decompile"),
+            ) {
+                Text(stringResource(R.string.action_decompile))
+            }
         }
         LazyColumn(
             state = listState,
@@ -271,18 +285,34 @@ private fun InstructionRow(
     val insn = row.insn ?: return
     val selected = insn.address == viewModel.selectedAddress
     val addrText = formatHex(insn.address, 8)
-    Row(
+    // detectTapGestures without onDoubleTap so the first tap selects immediately.
+    // combinedClickable inside LazyColumn can swallow a second tap (scrollable
+    // click delay / pointer reset). Horizontal scroll stays on the inner row so
+    // a drag does not count as a follow.
+    Box(
         Modifier
             .fillMaxWidth()
             .background(if (selected) colors.selection.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface)
             .testTag("listing_row_$addrText")
-            .combinedClickable(
-                onClick = { viewModel.selectAddress(insn.address) },
-                onLongClick = {
-                    copyInstruction(context, insn)
-                    viewModel.notifyCopied()
-                },
-            )
+            .pointerInput(insn.address, insn.bytes) {
+                detectTapGestures(
+                    onTap = {
+                        viewModel.onInstructionRowClick(
+                            insn,
+                            SystemClock.elapsedRealtime(),
+                            ViewConfiguration.getDoubleTapTimeout().toLong(),
+                        )
+                    },
+                    onLongPress = {
+                        viewModel.onInstructionRowLongPress()
+                        copyInstruction(context, insn)
+                        viewModel.notifyCopied()
+                    },
+                )
+            },
+    ) {
+    Row(
+        Modifier
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 8.dp, vertical = 1.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -323,11 +353,10 @@ private fun InstructionRow(
                 color = colors.mnemonic,
                 style = ListingTextStyle,
                 maxLines = 1,
-                modifier = Modifier
-                    .testTag("listing_branch_$addrText")
-                    .clickable { viewModel.jumpToBranch(insn) },
+                modifier = Modifier.testTag("listing_branch_$addrText"),
             )
         }
+    }
     }
 }
 

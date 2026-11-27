@@ -89,44 +89,4 @@ class ListingMergerTest {
         assertTrue(page.reachedEnd)
         assertFalse(page.reachedStart)
     }
-
-    @Test
-    fun selectionInViewportWinsOverAnchor() {
-        val addr = resolveCfgSyncAddress(
-            selectedAddress = 0x15a4L,
-            selectionInViewport = true,
-            viewportAnchor = 0x15c0L,
-        )
-        assertEquals(0x15a4L, addr)
-    }
-
-    @Test
-    fun offScreenSelectionDefersToViewportAnchor() {
-        val addr = resolveCfgSyncAddress(
-            selectedAddress = 0x15a4L,
-            selectionInViewport = false,
-            viewportAnchor = 0x15c0L,
-        )
-        assertEquals(0x15c0L, addr)
-    }
-
-    @Test
-    fun missingAnchorFallsBackToSelection() {
-        val addr = resolveCfgSyncAddress(
-            selectedAddress = 0x15a4L,
-            selectionInViewport = false,
-            viewportAnchor = null,
-        )
-        assertEquals(0x15a4L, addr)
-    }
-
-    @Test
-    fun noSelectionUsesViewportAnchor() {
-        val addr = resolveCfgSyncAddress(
-            selectedAddress = null,
-            selectionInViewport = false,
-            viewportAnchor = 0x15f0L,
-        )
-        assertEquals(0x15f0L, addr)
-    }
 }

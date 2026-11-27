@@ -6,15 +6,23 @@ registers. Replay uses a default execution environment (the same kind of
 seeding used for indirect-branch resolution). There is no register-edit UI.
 This is meant for watching value changes while working on deobfuscation.
 
-This repository is the **application** project: Kotlin, resources, Gradle, and
-a **prebuilt** `libicode_jni.so`. It does **not** contain the analysis engine
-source, headers, CMake, or static libraries (`.a`). Release APKs are not
-committed; get them from a GitHub Release asset when one is published, or
-build `assembleRelease` locally.
+This repository is the **application** project: Kotlin, resources, Gradle,
+prebuilt `libicode_jni.so` and `libasv_decompiler.so`, and AARCH64 SLEIGH
+language files used by the decompiler view. It does **not** contain the
+analysis engine source, headers, CMake, or static libraries (`.a`). Release
+APKs are not committed; get them from a GitHub Release asset when one is
+published, or build `assembleRelease` locally.
 
-Version: **1.0.12** (versionCode 13). ABI: `arm64-v8a` only. The minimum
+Version: **1.0.20** (versionCode 21). ABI: `arm64-v8a` only. The minimum
 supported OS is Android 8.0 (API 24). Device testing for this release was
 done on a Pixel 6; that is **not** a claim that an API 24 device was tested.
+
+## What's new since 1.0.12
+
+- A decompiler window that shows C-like pseudocode in a style close to Hex-Rays, tied to the current function and instruction.
+- The listing, control-flow graph, and decompiler views stay in sync when you switch among them.
+- The control-flow graph draws the whole function and highlights the current block, instead of zooming into a single node.
+- Installed Apps shows a spinner as soon as you open it and loads the list off the main thread (icons load as rows appear). On some vendor Android skins you may also be asked for a “read installed apps” permission before the full list can appear.
 
 ## Screenshots
 
@@ -75,9 +83,10 @@ file with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword`, or use
 the default local signing properties path on the build machine (outside this
 repo).
 
-The native library is already under
-`app/src/main/jniLibs/arm64-v8a/libicode_jni.so` (plus `libc++_shared.so`).
-The Kotlin side loads it with `System.loadLibrary("icode_jni")`.
+The native libraries are already under
+`app/src/main/jniLibs/arm64-v8a/` (`libicode_jni.so`, `libasv_decompiler.so`, and `libc++_shared.so`).
+The Kotlin side loads them with `System.loadLibrary("icode_jni")` and `System.loadLibrary("asv_decompiler")`.
+AARCH64 SLEIGH files live in `app/src/main/assets/sleigh/`.
 
 ## Limits and what was tested
 

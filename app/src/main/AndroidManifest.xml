@@ -6,6 +6,9 @@
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
+    <!-- Chinese OEM runtime permission (ColorOS/OxygenOS/HyperOS/OriginOS, T/TAF 108-2022).
+         Harmless on AOSP/Pixel where the permission is not defined. -->
+    <uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />

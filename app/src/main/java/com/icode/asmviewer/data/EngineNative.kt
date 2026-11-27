@@ -3,6 +3,7 @@ package com.icode.asmviewer.data
 class EngineNative {
     init {
         System.loadLibrary("icode_jni")
+        System.loadLibrary("asv_decompiler")
     }
 
     fun open(path: String): Long {

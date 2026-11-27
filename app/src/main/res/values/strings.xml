@@ -47,6 +47,11 @@
     <string name="installed_disclaimer">Only packages the system lets this app see are listed (launcher apps first). A sideloaded build that declares QUERY_ALL_PACKAGES may see more. Store distribution of that permission is restricted, so this is not a complete inventory. Only public sourceDir and splitSourceDirs are read; private data is not.</string>
     <string name="installed_search">Search name or package</string>
     <string name="installed_count">Visible: %1$d</string>
+    <string name="installed_loading">Loading app list…</string>
+    <string name="installed_empty">No visible apps. If this phone needs “read installed apps” permission, grant it and try again.</string>
+    <string name="installed_need_permission">This phone requires the “read installed apps” permission before the list can be shown. Android 17 itself does not; this is an OEM control.</string>
+    <string name="installed_grant">Grant permission</string>
+    <string name="installed_open_settings">Open app settings</string>
     <string name="libs_title_default">ARM64 native libraries</string>
     <string name="libs_from_apk">From APK: %1$s</string>
     <string name="libs_disclaimer">Only .so files under lib/arm64-v8a and lib/arm64 are listed. Split packages are labeled by source. The whole package is not extracted up front; only the library you pick is. This app does not analyze DEX.</string>
@@ -72,7 +77,6 @@
     <string name="view_region_name">View %1$s</string>
 
     <string name="cfg_empty">No control-flow graph yet</string>
-    <string name="cfg_no_function">No known function owns this address, so a control-flow graph is not shown.</string>
     <string name="cfg_truncated">Graph is incomplete: %1$s (%2$d blocks)</string>
     <string name="cfg_truncated_default">truncated</string>
     <string name="cfg_fit_all">Fit all</string>
@@ -170,4 +174,27 @@
     <string name="err_only_abis">Found only: %1$s</string>
     <string name="err_dex_ignored">DEX/Java code was ignored. This app only supports ARM64 native libraries.</string>
     <string name="err_native_only">This app only supports ARM64 native libraries and will not treat DEX as an analyzable file.</string>
+
+    <string name="nav_decompile">Decompile</string>
+    <string name="cd_nav_decompile">Decompile selected function or address</string>
+    <string name="action_decompile">Decompile</string>
+    <string name="decompile_title">Decompiled code</string>
+    <string name="decompile_header">%1$s  %2$s  (%3$s)</string>
+    <string name="decompile_kind_known">known function</string>
+    <string name="decompile_kind_candidate">Candidate</string>
+    <string name="decompile_issue_indirect">Indirect jump</string>
+    <string name="decompile_issue_jumptable">Jump table</string>
+    <string name="decompile_empty">Nothing to show</string>
+    <string name="decompile_busy">Decompiling %1$s at %2$s…</string>
+    <string name="decompile_ok">Decompilation finished (Ghidra C-like pseudocode, not original source).</string>
+    <string name="decompile_timeout">Timed out</string>
+    <string name="decompile_cancelled">Cancelled</string>
+    <string name="decompile_error">Failed</string>
+    <string name="decompile_unsupported">Incomplete</string>
+    <string name="decompile_no_code">No code here</string>
+    <string name="decompile_need_target">Select a function or an instruction address first.</string>
+    <string name="decompile_need_image">Open a library before decompiling.</string>
+    <string name="decompile_stale">Out of date</string>
+    <string name="cfg_no_function">No known function owns this address.</string>
 </resources>
+

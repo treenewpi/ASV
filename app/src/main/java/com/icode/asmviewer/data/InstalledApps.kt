@@ -1,5 +1,6 @@
 package com.icode.asmviewer.data
 
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -8,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.provider.Settings
 import java.io.File
 
 data class InstalledAppEntry(
@@ -19,10 +21,22 @@ data class InstalledAppEntry(
     val launchable: Boolean,
 )
 
+enum class OemInstalledAppsPermission {
+    NotRequired,
+    Granted,
+    NeedsRequest,
+}
+
 object InstalledApps {
+    const val GET_INSTALLED_APPS_PERMISSION = "com.android.permission.GET_INSTALLED_APPS"
+    private const val OEM_RUNTIME_SETTING = "oem_installed_apps_runtime_permission_enable"
+
     /**
      * Visible packages only. Launchable apps come from MAIN/LAUNCHER queries;
      * QUERY_ALL_PACKAGES (sideload / non-store) may add more. Never log the list.
+     *
+     * Icons are not decoded here: that was done on the UI thread and froze the
+     * installed-apps screen. Call [loadIcon] per visible row instead.
      */
     fun loadVisibleApps(pm: PackageManager, selfPackage: String): List<InstalledAppEntry> {
         val byPackage = linkedMapOf<String, InstalledAppEntry>()
@@ -63,6 +77,40 @@ object InstalledApps {
         )
     }
 
+    fun loadIcon(pm: PackageManager, packageName: String): Bitmap? {
+        return runCatching { drawableToBitmap(pm.getApplicationIcon(packageName)) }.getOrNull()
+    }
+
+    /**
+     * Chinese OEM ROMs (ColorOS / OxygenOS / HyperOS / OriginOS, T/TAF 108-2022)
+     * add a runtime permission on top of QUERY_ALL_PACKAGES. AOSP / Pixel do
+     * not define it. Never treat a missing permission as a hard failure.
+     */
+    fun oemInstalledAppsPermission(context: Context): OemInstalledAppsPermission {
+        val info = try {
+            context.packageManager.getPermissionInfo(GET_INSTALLED_APPS_PERMISSION, 0)
+        } catch (_: PackageManager.NameNotFoundException) {
+            return OemInstalledAppsPermission.NotRequired
+        } catch (_: Exception) {
+            return OemInstalledAppsPermission.NotRequired
+        }
+        if (context.checkSelfPermission(GET_INSTALLED_APPS_PERMISSION) == PackageManager.PERMISSION_GRANTED) {
+            return OemInstalledAppsPermission.Granted
+        }
+        val oemToggle = try {
+            Settings.Secure.getInt(context.contentResolver, OEM_RUNTIME_SETTING, 0) > 0
+        } catch (_: Exception) {
+            false
+        }
+        val dangerous = (info.protectionLevel and android.content.pm.PermissionInfo.PROTECTION_MASK_BASE) ==
+            android.content.pm.PermissionInfo.PROTECTION_DANGEROUS
+        return if (oemToggle || dangerous) {
+            OemInstalledAppsPermission.NeedsRequest
+        } else {
+            OemInstalledAppsPermission.NotRequired
+        }
+    }
+
     fun apkContainersFor(entry: InstalledAppEntry): List<Pair<File, String>> {
         val out = mutableListOf<Pair<File, String>>()
         val base = File(entry.sourceDir)
@@ -76,12 +124,11 @@ object InstalledApps {
 
     private fun toEntry(pm: PackageManager, ai: ApplicationInfo, launchable: Boolean): InstalledAppEntry {
         val label = runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault(ai.packageName)
-        val icon = runCatching { drawableToBitmap(pm.getApplicationIcon(ai)) }.getOrNull()
         val splits = ai.splitSourceDirs?.filter { it.isNotBlank() } ?: emptyList()
         return InstalledAppEntry(
             packageName = ai.packageName,
             label = label,
-            icon = icon,
+            icon = null,
             sourceDir = ai.sourceDir.orEmpty(),
             splitSourceDirs = splits,
             launchable = launchable,

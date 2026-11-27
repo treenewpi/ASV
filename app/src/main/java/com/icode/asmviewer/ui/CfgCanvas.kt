@@ -1,11 +1,14 @@
 package com.icode.asmviewer.ui
 
+import androidx.compose.ui.semantics.contentDescription
+
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,7 +41,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -54,6 +56,8 @@ import com.icode.asmviewer.R
 import com.icode.asmviewer.data.CfgLayout
 import com.icode.asmviewer.data.CfgLayoutEngine
 import com.icode.asmviewer.data.CfgLayoutMetrics
+import com.icode.asmviewer.data.CfgNodeRow
+import com.icode.asmviewer.data.compactCfgRows
 import com.icode.asmviewer.data.LaidOutBlock
 import com.icode.asmviewer.data.LaidOutEdge
 import com.icode.asmviewer.data.ViewerViewModel
@@ -106,9 +110,15 @@ fun CfgCanvas(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
             lb.block.instructions.any { it.address == addr } ||
                 (addr >= lb.block.start && addr < lb.block.end)
         } ?: return
+        val rows = compactCfgRows(block.block.instructions, addr, metrics.maxInsnLines)
+        val index = rows.indexOfFirst { it is CfgNodeRow.Insn && it.instruction.address == addr }
+        val focusY = if (index >= 0) {
+            block.rect.top + metrics.padInside + metrics.headerHeight + metrics.padInside * 0.5f +
+                (index + 0.5f) * metrics.lineHeight
+        } else block.rect.center.y
         pan = Offset(
             viewport.width / 2f - block.rect.center.x * scale,
-            viewport.height / 2f - block.rect.center.y * scale,
+            viewport.height / 2f - focusY * scale,
         )
     }
 
@@ -138,21 +148,11 @@ fun CfgCanvas(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
         unknownBlock = { addr -> context.getString(R.string.cfg_unknown_block, addr) },
     )
 
-    val fn = viewModel.selectedFunction
-    Column(modifier.background(surface)) {
-        if (fn != null) {
-            Text(
-                text = "${fn.displayName}  ${formatAddr(fn.start)}",
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                    .testTag("cfg_function_label")
-                    .semantics {
-                        contentDescription = "CFG function ${fn.displayName} ${formatAddr(fn.start)}"
-                    },
-            )
-        }
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(surface),
+    ) {
         Box(
             Modifier
                 .weight(1f)
@@ -162,25 +162,14 @@ fun CfgCanvas(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
                 },
         ) {
         if (layout == null || snap == null) {
-            val emptyText = if (fn == null && viewModel.selectedAddress != null) {
-                stringResource(R.string.cfg_no_function)
-            } else {
-                stringResource(R.string.cfg_empty)
-            }
-            Text(
-                emptyText,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .testTag("cfg_empty_state")
-                    .padding(16.dp),
-            )
+            Text(stringResource(R.string.cfg_empty), modifier = Modifier.align(Alignment.Center))
         } else {
             if (snap.truncated) {
                 Text(
                     stringResource(R.string.cfg_truncated, snap.truncationReason ?: stringResource(R.string.cfg_truncated_default), snap.blockCount),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.align(Alignment.TopStart).padding(top = 28.dp, start = 8.dp, end = 8.dp),
+                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                 )
             }
             Canvas(
@@ -189,6 +178,7 @@ fun CfgCanvas(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
                     .testTag(CfgCanvasSemantics.TEST_TAG)
                     .semantics {
                         publishCfgTransform(scale, pan)
+                        contentDescription = "${snap.functionName} ${selected?.let { formatAddr(it) }.orEmpty()}"
                     }
                     .pointerInput(layout, metrics) {
                         awaitEachGesture {
@@ -210,13 +200,13 @@ fun CfgCanvas(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
                                         if (hit != null) {
                                             val localY = world.y - hit.rect.top - metrics.padInside - metrics.headerHeight - metrics.padInside * 0.5f
                                             val index = (localY / metrics.lineHeight).toInt()
-                                            // Clicking an instruction line selects that instruction.
-                                            // Clicking the node header/body (no line) means the state after the node:
-                                            // the last instruction of the block.
-                                            val addr = hit.block.instructions.getOrNull(index)?.address
-                                                ?: hit.block.instructions.lastOrNull()?.address
-                                                ?: hit.block.start
-                                            viewModel.selectAddress(addr)
+                                            val rows = compactCfgRows(hit.block.instructions, selected, metrics.maxInsnLines)
+                                            val addr = when (val row = rows.getOrNull(index)) {
+                                                is CfgNodeRow.Insn -> row.instruction.address
+                                                is CfgNodeRow.More, null ->
+                                                    hit.block.instructions.lastOrNull()?.address ?: hit.block.start
+                                            }
+                                            viewModel.selectCfgAddress(addr)
                                         }
                                     }
                                     break
@@ -315,13 +305,20 @@ fun CfgCanvas(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
                     }
                 }
             }
+        }
+        }
+        if (layout != null && snap != null) {
             Row(
-                Modifier.align(Alignment.BottomEnd).padding(8.dp).background(surface.copy(alpha = 0.86f)),
+                Modifier
+                    .fillMaxWidth()
+                    .background(surface)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(onClick = { fitAll() }) { Text(stringResource(R.string.cfg_fit_all)) }
                 TextButton(onClick = { centerBlock() }) { Text(stringResource(R.string.cfg_center_block)) }
             }
-        }
         }
     }
 }
@@ -475,41 +472,46 @@ private fun DrawScope.drawCfgBlock(
     )
     if (lod < 2) return
     y += metrics.headerHeight + pad * 0.5f
-    val visible = lb.block.instructions.take(metrics.maxInsnLines)
-    for (insn in visible) {
-        val lineColor = when {
-            insn.address == selected -> colors.selection
-            insn.address == simPc -> colors.mnemonic
-            else -> onSurface
-        }
-        val text = buildString {
-            append(formatAddr(insn.address))
-            append("  ")
-            append(insn.mnemonic)
-            if (insn.operands.isNotBlank()) {
-                append(' ')
-                append(insn.operands)
+    val rows = compactCfgRows(lb.block.instructions, selected, metrics.maxInsnLines)
+    for (row in rows) {
+        when (row) {
+            is CfgNodeRow.Insn -> {
+                val insn = row.instruction
+                val lineColor = when {
+                    insn.address == selected -> colors.selection
+                    insn.address == simPc -> colors.mnemonic
+                    else -> onSurface
+                }
+                val text = buildString {
+                    append(formatAddr(insn.address))
+                    append("  ")
+                    append(insn.mnemonic)
+                    if (insn.operands.isNotBlank()) {
+                        append(' ')
+                        append(insn.operands)
+                    }
+                }
+                drawCfgLine(
+                    measurer = measurer,
+                    text = text,
+                    topLeft = Offset(lb.rect.left + pad, y),
+                    style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = metrics.fontSizeSp.sp, color = lineColor),
+                    maxWidth = textW,
+                    boxHeight = metrics.lineHeight,
+                )
+            }
+            is CfgNodeRow.More -> {
+                drawCfgLine(
+                    measurer = measurer,
+                    text = labels.moreInsns(row.hidden),
+                    topLeft = Offset(lb.rect.left + pad, y),
+                    style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = metrics.fontSizeSp.sp, color = colors.muted),
+                    maxWidth = textW,
+                    boxHeight = metrics.lineHeight,
+                )
             }
         }
-        drawCfgLine(
-            measurer = measurer,
-            text = text,
-            topLeft = Offset(lb.rect.left + pad, y),
-            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = metrics.fontSizeSp.sp, color = lineColor),
-            maxWidth = textW,
-            boxHeight = metrics.lineHeight,
-        )
         y += metrics.lineHeight
-    }
-    if (lb.block.instructions.size > visible.size) {
-        drawCfgLine(
-            measurer = measurer,
-            text = labels.moreInsns(lb.block.instructions.size),
-            topLeft = Offset(lb.rect.left + pad, y),
-            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = metrics.fontSizeSp.sp, color = colors.muted),
-            maxWidth = textW,
-            boxHeight = metrics.lineHeight,
-        )
     }
 }
 

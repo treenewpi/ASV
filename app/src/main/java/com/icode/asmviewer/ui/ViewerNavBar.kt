@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -33,14 +34,13 @@ import com.icode.asmviewer.R
 import com.icode.asmviewer.data.ViewMode
 import com.icode.asmviewer.data.ViewerViewModel
 
-private enum class ViewerNavId { Functions, Listing, Cfg, Replay }
+private enum class ViewerNavId { Functions, Listing, Cfg, Replay, Decompile }
 
 @Composable
 fun ViewerNavBar(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
-    val inViewer = viewModel.selectedFunction != null || viewModel.selectedAddress != null
-    val onFunctionList = !inViewer
-    val listingSelected = inViewer && viewModel.viewMode == ViewMode.Flat
-    val cfgSelected = inViewer && viewModel.viewMode == ViewMode.Cfg
+    val onFunctionList = viewModel.selectedFunction == null && viewModel.selectedAddress == null
+    val listingSelected = !onFunctionList && viewModel.viewMode == ViewMode.Flat
+    val cfgSelected = !onFunctionList && viewModel.viewMode == ViewMode.Cfg
     val replaySelected = viewModel.replayPanelExpanded && viewModel.replayReport != null
     Row(
         modifier
@@ -66,7 +66,7 @@ fun ViewerNavBar(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
             contentDescription = stringResource(R.string.cd_nav_listing),
             testTag = "nav_listing",
             onClick = {
-                if (inViewer) viewModel.updateViewMode(ViewMode.Flat)
+                if (!onFunctionList) viewModel.updateViewMode(ViewMode.Flat)
             },
             modifier = Modifier.weight(1f),
         )
@@ -77,7 +77,7 @@ fun ViewerNavBar(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
             contentDescription = stringResource(R.string.cd_nav_cfg),
             testTag = "nav_cfg",
             onClick = {
-                if (inViewer) viewModel.updateViewMode(ViewMode.Cfg)
+                if (!onFunctionList) viewModel.updateViewMode(ViewMode.Cfg)
             },
             modifier = Modifier.weight(1f),
         )
@@ -88,6 +88,15 @@ fun ViewerNavBar(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
             contentDescription = stringResource(R.string.cd_nav_replay),
             testTag = "nav_replay",
             onClick = { viewModel.replayToSelected() },
+            modifier = Modifier.weight(1f),
+        )
+        NavItem(
+            selected = viewModel.decompilerOpen,
+            icon = Icons.Filled.DataObject,
+            label = stringResource(R.string.nav_decompile),
+            contentDescription = stringResource(R.string.cd_nav_decompile),
+            testTag = "nav_decompile",
+            onClick = { viewModel.openDecompiler() },
             modifier = Modifier.weight(1f),
         )
     }

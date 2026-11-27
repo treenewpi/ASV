@@ -37,13 +37,12 @@ data class CfgLayoutMetrics(
     val graphPad: Float,
     val fontSizeSp: Float,
     val labelFontSizeSp: Float,
-    val maxInsnLines: Int = 128,
+    val maxInsnLines: Int = 12,
 ) {
     fun blockHeight(block: CfgBlockSnap): Float {
         if (block.unknownTarget) return headerHeight + padInside * 2f
-        val shown = block.instructions.size.coerceAtMost(maxInsnLines)
-        val ellipsis = if (block.instructions.size > maxInsnLines) 1 else 0
-        return padInside + headerHeight + padInside * 0.5f + (shown + ellipsis) * lineHeight + padInside
+        val rows = compactCfgRows(block.instructions, maxLines = maxInsnLines)
+        return padInside + headerHeight + padInside * 0.5f + rows.size * lineHeight + padInside
     }
 
     companion object {
@@ -203,3 +202,40 @@ private fun Rect.translate(dx: Float, dy: Float) =
 
 /** Visible CFG node title: start address only. Hit testing still uses [start, end). */
 fun formatCfgNodeHeader(start: Long): String = formatAddr(start)
+
+sealed class CfgNodeRow {
+    data class Insn(val instruction: InstructionSnap) : CfgNodeRow()
+    data class More(val hidden: Int) : CfgNodeRow()
+}
+
+/**
+ * Overview rows for a CFG node. Long blocks stay compact so the whole
+ * function graph can fit on screen with readable type. The last instruction
+ * is always kept; a selected instruction is kept if it would otherwise be
+ * hidden. No instructions are invented.
+ */
+fun compactCfgRows(
+    instructions: List<InstructionSnap>,
+    selected: Long? = null,
+    maxLines: Int = 12,
+): List<CfgNodeRow> {
+    if (instructions.isEmpty()) return emptyList()
+    if (instructions.size <= maxLines) return instructions.map { CfgNodeRow.Insn(it) }
+    val last = instructions.last()
+    val prefixCount = (maxLines - 2).coerceAtLeast(1)
+    var prefix = instructions.take(prefixCount).filter { it.address != last.address }
+    val selectedInsn = selected?.let { addr -> instructions.find { it.address == addr } }
+    if (selectedInsn != null &&
+        selectedInsn.address != last.address &&
+        prefix.none { it.address == selectedInsn.address }
+    ) {
+        prefix = prefix.dropLast((1).coerceAtMost(prefix.size)) + selectedInsn
+    }
+    val shown = prefix.map { it.address }.toSet() + last.address
+    val hidden = instructions.count { it.address !in shown }
+    return buildList {
+        prefix.forEach { add(CfgNodeRow.Insn(it)) }
+        if (hidden > 0) add(CfgNodeRow.More(hidden))
+        add(CfgNodeRow.Insn(last))
+    }
+}

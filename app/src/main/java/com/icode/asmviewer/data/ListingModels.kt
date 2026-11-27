@@ -245,19 +245,3 @@ object ListingMerger {
         return row.copy(address = start, size = size, subtitle = slice)
     }
 }
-
-/**
- * Address used to open CFG from the listing tab.
- * An explicit selection still in the viewport wins; otherwise the first
- * visible code row / viewport anchor is used so a mere scroll to another
- * function is not ignored in favor of an off-screen previous selection.
- */
-fun resolveCfgSyncAddress(
-    selectedAddress: Long?,
-    selectionInViewport: Boolean,
-    viewportAnchor: Long?,
-): Long? {
-    if (selectedAddress != null && selectionInViewport) return selectedAddress
-    if (viewportAnchor != null) return viewportAnchor
-    return selectedAddress
-}

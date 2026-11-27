@@ -15,8 +15,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.ArrayDeque
-
-enum class ViewMode { Flat, Cfg }
+import com.icode.asmviewer.decompiler.DecompilerNative
+import com.icode.asmviewer.decompiler.DecompileResult
+import com.icode.asmviewer.decompiler.DecompileTarget
+import com.icode.asmviewer.decompiler.DecompileUiState
 
 class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     private val engine = EngineNative()
@@ -44,8 +46,20 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var viewMode by mutableStateOf(ViewMode.Cfg)
         private set
-    var selectedAddress by mutableStateOf<Long?>(null)
-        private set
+    private var cursorState by mutableStateOf(AnalysisCursor())
+    var cursor: AnalysisCursor
+        get() = cursorState
+        private set(value) {
+            if (value != cursorState) {
+                cursorState = value
+                android.util.Log.i("ASVSync", "cursor rev=${value.revision} origin=${value.origin} fn=${value.functionEntry?.toString(16)} address=${value.address?.toString(16)} set=${value.addresses.map { it.toString(16) }}")
+            }
+        }
+    var selectedAddress: Long?
+        get() = cursor.address
+        private set(value) {
+            if (cursor.address != value) cursor = cursor.select(value).copy(functionEntry = value?.let { functionContaining(it)?.start })
+        }
     var browseScreen by mutableStateOf(BrowseScreen.Home)
         private set
     var pendingLibraries by mutableStateOf<List<NativeLibRef>>(emptyList())
@@ -54,6 +68,11 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var installedAppQuery by mutableStateOf("")
         private set
+    var installedApps by mutableStateOf<List<InstalledAppEntry>?>(null)
+        private set
+    var installedAppsLoading by mutableStateOf(false)
+        private set
+    private var installedAppsJob: Job? = null
     var replayReport by mutableStateOf<ReplayReport?>(null)
         private set
     var replayPanelExpanded by mutableStateOf(false)
@@ -92,12 +111,27 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     private var analysisJob: Job? = null
     private var cfgRequestId: Int = 0
     private var listingViewportAnchor: Long? = null
+    private var listingViewportOffset: Int = 0
+    var listingRestoreOffset: Int = 0
+        private set
+    private var decompileOpenRevision: Long = 0
     private var listingSelectionInViewport: Boolean = true
     private var listingJob: Job? = null
     private var listingEpoch: Int = 0
     private var listingRaw: List<ListingRow> = emptyList()
-    private val jumpHistory = ArrayDeque<Long>()
+    private val jumpHistory = JumpStack()
+    private var pendingRowTap: PendingRowTap? = null
+    var doubleTapTimeoutMs: Long = Arm64Bl.DOUBLE_TAP_TIMEOUT_DEFAULT_MS
     private val cfgCache = LinkedHashMap<String, CfgSnapshot>()
+    private val decompiler = DecompilerNative()
+    private val decompileCache = object : LinkedHashMap<String, DecompileResult>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DecompileResult>): Boolean = size > 24
+    }
+    private var decompileRequestId: Long = 0L
+    private var decompileJob: Job? = null
+    var decompilerUi by mutableStateOf(DecompileUiState())
+        private set
+    val decompilerOpen: Boolean get() = decompilerUi.open
 
     private companion object {
         const val LISTING_PAGE = 128L
@@ -141,7 +175,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun refreshJumpBack() {
-        canJumpBack = jumpHistory.isNotEmpty()
+        canJumpBack = jumpHistory.isNotEmpty
     }
 
     fun toggleTheme() { darkTheme = !darkTheme }
@@ -149,6 +183,39 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissNotice() { notice = null }
     fun notifyCopied() { notice = str(R.string.action_copied) }
     fun setQuery(value: String) { functionQuery = value }
+
+    fun selectCfgAddress(address: Long) {
+        cursor = cursor.select(address, source = "cfg").copy(functionEntry = functionContaining(address)?.start)
+        selectedFunction = functionContaining(address)
+        replayReport = null
+        replayDetailsOpen = false
+    }
+
+    fun selectPseudocodeAddresses(addresses: Set<Long>, preferred: Long?, expectedRequest: Long) {
+        val result = decompilerUi.result ?: return
+        if (result.requestId != expectedRequest) return
+        val allowed = result.spans.map { it.address }.toSet()
+        val actual = addresses.intersect(allowed)
+        if (actual.isEmpty()) return
+        android.util.Log.i("ASVSync", "pseudo request=$expectedRequest ops=${result.spans.filter { it.address in actual }.map { it.op }.distinct()} addresses=${actual.map { it.toString(16) }}")
+        val address = preferred?.takeIf { it in actual } ?: selectedAddress?.takeIf { it in actual } ?: actual.first()
+        cursor = cursor.select(address, actual, "pseudocode").copy(functionEntry = decompilerUi.target?.entry)
+        selectedFunction = functionContaining(address)
+        listingViewportAnchor = address
+        listingSelectionInViewport = true
+    }
+
+    /** Direct three-view switch: switching is not navigation history. */
+    fun showSynchronizedView(mode: ViewMode) {
+        android.util.Log.i("ASVSync", "switch $mode address=${selectedAddress?.toString(16)}")
+        val address = selectedAddress
+        closeDecompiler()
+        viewMode = mode
+        if (mode == ViewMode.Flat) {
+            if (address != null) ensureListingAround(address)
+        } else syncCfgAtAddress(address)
+    }
+
     fun updateViewMode(mode: ViewMode) {
         if (viewMode == mode) {
             if (mode == ViewMode.Flat) {
@@ -159,9 +226,11 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
+        val fromListing = viewMode == ViewMode.Flat
+        val anchor = if (fromListing) resolveCfgSyncAddress(selectedAddress, listingSelectionInViewport, listingViewportAnchor) else selectedAddress
         viewMode = mode
         if (mode == ViewMode.Cfg) {
-            syncCfgFromListingContext()
+            syncCfgAtAddress(anchor)
         }
         if (mode == ViewMode.Flat) {
             val va = selectedAddress ?: selectedFunction?.start
@@ -169,7 +238,8 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun updateListingViewport(firstVisibleCode: Long?, selectionInViewport: Boolean) {
+    fun updateListingViewport(firstVisibleCode: Long?, selectionInViewport: Boolean, offset: Int = 0) {
+        listingViewportOffset = offset
         listingViewportAnchor = firstVisibleCode
         listingSelectionInViewport = selectionInViewport
     }
@@ -179,15 +249,33 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
      * showing, then load/reuse that function's graph. Ordinary scrolling
      * reports a viewport but does not rebuild CFG.
      */
+
+    /**
+     * Prefer the selected instruction when it is still on screen; otherwise
+     * use the first visible code address so CFG follows the listing the user
+     * is actually looking at. Does not invent a function boundary.
+     */
+    internal fun resolveCfgSyncAddress(
+        selectedAddress: Long?,
+        selectionInViewport: Boolean,
+        viewportAnchor: Long?,
+    ): Long? {
+        if (selectedAddress != null && selectionInViewport) return selectedAddress
+        if (viewportAnchor != null) return viewportAnchor
+        return selectedAddress
+    }
+
     fun syncCfgFromListingContext() {
-        val addr = resolveCfgSyncAddress(
-            selectedAddress = selectedAddress,
-            selectionInViewport = listingSelectionInViewport,
-            viewportAnchor = listingViewportAnchor,
-        )
+        val addr = if (viewMode == ViewMode.Flat) resolveCfgSyncAddress(
+            selectedAddress, listingSelectionInViewport, listingViewportAnchor,
+        ) else selectedAddress
+        syncCfgAtAddress(addr)
+    }
+
+    private fun syncCfgAtAddress(addr: Long?) {
         if (addr == null) {
             if (selectedFunction != null && snapshot != null) {
-                requestViewport(ViewportRequest.CenterSelection)
+                requestViewport(ViewportRequest.FitAll)
             }
             return
         }
@@ -203,7 +291,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
             }
             selectedAddress = addr
             if (snapshot != null && snapshot?.functionStart == fn.start) {
-                requestViewport(ViewportRequest.CenterSelection)
+                requestViewport(ViewportRequest.FitAll)
             } else {
                 analyzeFunction(fn, addr)
             }
@@ -305,9 +393,34 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     fun showInstalledApps() {
         installedAppQuery = ""
         browseScreen = BrowseScreen.InstalledApps
+        // Set loading before the first frame of the list pane so a spinner
+        // appears immediately; the actual query runs off the main thread.
+        if (installedApps == null) {
+            installedAppsLoading = true
+        }
     }
 
     fun updateInstalledAppQuery(value: String) { installedAppQuery = value }
+
+    fun refreshInstalledApps(pm: android.content.pm.PackageManager, selfPackage: String) {
+        installedAppsJob?.cancel()
+        installedAppsLoading = true
+        installedAppsJob = viewModelScope.launch {
+            try {
+                val list = withContext(Dispatchers.IO) {
+                    InstalledApps.loadVisibleApps(pm, selfPackage)
+                }
+                installedApps = list
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                fail(t)
+                if (installedApps == null) installedApps = emptyList()
+            } finally {
+                installedAppsLoading = false
+            }
+        }
+    }
 
     fun importInstalledApp(entry: InstalledAppEntry) {
         viewModelScope.launch {
@@ -357,11 +470,15 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun navigateBack(): Boolean {
+        if (decompilerUi.open) {
+            backFromDecompiler()
+            return true
+        }
         if (replayDetailsOpen) {
             closeReplayDetails()
             return true
         }
-        if (selectedFunction != null) {
+        if (selectedFunction != null || selectedAddress != null) {
             if (jumpBack()) return true
             clearFunctionSelection()
             return true
@@ -385,6 +502,9 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun openFileInternal(file: File, builtin: Boolean, label: String) {
+        ++cfgRequestId
+        analysisJob?.cancel()
+        cursor = AnalysisCursor(binary = file.absolutePath + ":" + System.nanoTime(), revision = cursor.revision + 1)
         if (sessionHandle != 0L) {
             engine.close(sessionHandle)
             sessionHandle = 0
@@ -395,7 +515,9 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         selectedAddress = null
         replayReport = null
         replayDetailsOpen = false
+        closeDecompiler(clearCache = true)
         jumpHistory.clear()
+        pendingRowTap = null
         refreshJumpBack()
         viewportKind = ViewportRequest.None
         cfgCache.clear()
@@ -421,10 +543,12 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     fun selectFunction(item: FunctionItem, focusAddress: Long? = null, clearHistory: Boolean = true) {
         replayReport = null
         replayDetailsOpen = false
+        if (selectedFunction?.start != item.start) { snapshot = null; layout = null }
         selectedFunction = item
         selectedAddress = focusAddress ?: item.start
         if (clearHistory) {
             jumpHistory.clear()
+            pendingRowTap = null
             refreshJumpBack()
         }
         analyzeFunction(item, focusAddress)
@@ -440,6 +564,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         replayReport = null
         replayDetailsOpen = false
         jumpHistory.clear()
+        pendingRowTap = null
         refreshJumpBack()
         resetListing()
     }
@@ -463,6 +588,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun analyzeFunction(item: FunctionItem, focusAddress: Long? = null) {
+        if (snapshot?.functionStart != item.start) { snapshot = null; layout = null }
         val handle = sessionHandle
         if (handle == 0L) return
         if (image?.isArm64 != true) {
@@ -479,8 +605,8 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 snapshot = snap
                 layout = null
-                selectedAddress = focusAddress ?: selectedAddress ?: item.start
-                requestViewport(if (focusAddress != null) ViewportRequest.CenterSelection else ViewportRequest.FitAll)
+                if (selectedAddress == null) selectedAddress = focusAddress ?: item.start
+                requestViewport(ViewportRequest.FitAll)
                 true
             }
         }
@@ -536,16 +662,97 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         navigateToAddress(address, recordHistory)
     }
 
+    fun onInstructionRowClick(instruction: InstructionSnap, nowMs: Long, timeoutMs: Long = doubleTapTimeoutMs) {
+        val outcome = BlRowClicks.onClick(
+            address = instruction.address,
+            bytesHex = instruction.bytes,
+            pending = pendingRowTap,
+            nowMs = nowMs,
+            timeoutMs = timeoutMs,
+        )
+        pendingRowTap = outcome.pending
+        when (val action = outcome.action) {
+            is RowClickAction.Select -> highlightInstructionInListing(action.address)
+            is RowClickAction.Follow -> followBl(instruction)
+        }
+    }
+
+    /**
+     * First tap (and a non-follow second tap) only changes the selected
+     * instruction. The row is already under the finger, so this must not
+     * re-anchor or rebuild the listing: [ensureListingAround] would bump
+     * [listingAnchorSeq] and [scrollToItem], which cancels or misroutes a
+     * second tap inside the platform double-tap window.
+     * History is not recorded. CFG analysis waits until the CFG tab is opened
+     * or a successful follow navigates.
+     */
+    fun highlightInstructionInListing(address: Long) {
+        if (selectedAddress != address) {
+            replayReport = null
+            replayDetailsOpen = false
+        }
+        cursor = cursor.select(address, source = "listing").copy(functionEntry = functionContaining(address)?.start)
+        listingViewportAnchor = address
+        listingSelectionInViewport = true
+        val fn = functionContaining(address)
+        selectedFunction = fn
+    }
+
+    fun onInstructionRowLongPress() {
+        pendingRowTap = BlRowClicks.onLongPress()
+    }
+
+    /**
+     * Follow a statically encoded ARM64 BL. History is recorded only when the
+     * target is a mapped executable VA and navigation proceeds.
+     */
+    fun followBl(instruction: InstructionSnap): Boolean {
+        pendingRowTap = null
+        return when (val plan = planBlFollow(instruction.address, instruction.bytes, image?.addressMap)) {
+            is BlFollowPlan.NotBl -> {
+                selectAddress(instruction.address, recordHistory = false)
+                false
+            }
+            is BlFollowPlan.Reject -> {
+                fail(EngineErrors.message(getApplication(), plan.reason))
+                false
+            }
+            is BlFollowPlan.Go -> {
+                val current = selectedAddress
+                val fromMode = viewMode
+                if (current != null && current != plan.targetVa) {
+                    jumpHistory.push(current, fromMode, plan.targetVa, listingViewportAnchor, listingViewportOffset)
+                    refreshJumpBack()
+                }
+                navigateToAddress(plan.targetVa, recordHistory = false)
+                if (viewMode == ViewMode.Cfg) {
+                    syncCfgFromListingContext()
+                }
+                true
+            }
+        }
+    }
+
     fun jumpToBranch(instruction: InstructionSnap) {
-        val target = instruction.branchTarget ?: return
-        navigateToAddress(target, recordHistory = true)
+        // Kept for older call sites; listing follow is double-tap only.
+        followBl(instruction)
     }
 
     fun jumpBack(): Boolean {
-        val prev = if (jumpHistory.isEmpty()) null else jumpHistory.removeLast()
+        val prev = jumpHistory.pop()
         refreshJumpBack()
+        pendingRowTap = null
         if (prev == null) return false
-        navigateToAddress(prev, recordHistory = false)
+        navigateToAddress(prev.address, recordHistory = false)
+        if (viewMode != prev.viewMode) {
+            // Do not resolve a stale viewport from the destination when restoring history.
+            viewMode = prev.viewMode
+            if (viewMode == ViewMode.Cfg) syncCfgAtAddress(prev.address)
+        }
+        if (prev.viewMode == ViewMode.Flat && prev.listingAnchor != null) {
+            ensureListingAround(prev.listingAnchor)
+            listingRestoreOffset = prev.listingOffset
+        }
         return true
     }
 
@@ -577,8 +784,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     fun navigateToAddress(address: Long, recordHistory: Boolean = true) {
         val current = selectedAddress
         if (recordHistory && current != null && current != address) {
-            jumpHistory.addLast(current)
-            while (jumpHistory.size > 64) jumpHistory.removeFirst()
+            jumpHistory.push(current, viewMode, address, listingViewportAnchor, listingViewportOffset)
         }
         refreshJumpBack()
 
@@ -591,19 +797,13 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
                     replayDetailsOpen = false
                 }
                 selectedAddress = address
-                if (snapshot != null) requestViewport(ViewportRequest.CenterSelection)
+                if (snapshot != null) requestViewport(ViewportRequest.FitAll)
                 ensureListingAround(address)
             } else {
                 selectFunction(fn, focusAddress = address, clearHistory = false)
             }
             return
         }
-        if (currentFn != null && snapshot?.instructionsInOrder?.any { it.address == address } == true) {
-            selectedAddress = address
-            requestViewport(ViewportRequest.CenterSelection)
-            return
-        }
-
         openExecutableView(address)
     }
 
@@ -616,6 +816,11 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         }
         // Unowned gap/data is still a valid listing location. Do not invent a
         // synthetic function or reuse a stale function as the CFG/replay entry.
+        selectedFunction = null
+        snapshot = null
+        layout = null
+        ++cfgRequestId
+        analysisJob?.cancel()
         selectedAddress = va
         if (viewMode != ViewMode.Flat) {
             viewMode = ViewMode.Flat
@@ -689,7 +894,9 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         selectedAddress = null
         replayReport = null
         replayDetailsOpen = false
+        closeDecompiler(clearCache = true)
         jumpHistory.clear()
+        pendingRowTap = null
         refreshJumpBack()
         viewportKind = ViewportRequest.None
         cfgCache.clear()
@@ -734,6 +941,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun ensureListingAround(va: Long) {
+        listingRestoreOffset = 0
         if (sessionHandle == 0L) return
         if (ListingMerger.covers(listingRaw, va)) {
             requestListingAnchor(va)
@@ -822,6 +1030,179 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+
+
+    fun backFromDecompiler() {
+        if (cursor.revision == decompileOpenRevision) closeDecompiler()
+        else showSynchronizedView(viewMode)
+    }
+
+    fun closeDecompiler(clearCache: Boolean = false) {
+        decompileJob?.cancel()
+        decompileJob = null
+        val rid = decompileRequestId
+        if (rid != 0L) {
+            runCatching { decompiler.cancel(rid) }
+        }
+        decompileRequestId += 1
+        decompilerUi = DecompileUiState(open = false)
+        if (clearCache) decompileCache.clear()
+    }
+
+    fun openDecompiler(function: FunctionItem? = null, address: Long? = null) {
+        val img = image
+        if (img == null) {
+            notice = str(R.string.decompile_need_image)
+            return
+        }
+        val contextAddress = address ?: if (function == null && viewMode == ViewMode.Flat && !decompilerOpen) {
+            resolveCfgSyncAddress(selectedAddress, listingSelectionInViewport, listingViewportAnchor)
+        } else selectedAddress
+        val target = resolveDecompileTarget(function, if (function == null) contextAddress else null)
+        if (target == null) {
+            notice = str(R.string.decompile_need_target)
+            return
+        }
+        if (function != null) {
+            selectedFunction = function
+            selectedAddress = function.start
+        } else if (contextAddress != null) {
+            selectedAddress = contextAddress
+            selectedFunction = functionContaining(contextAddress)
+        }
+        decompileOpenRevision = cursor.revision
+        val requestId = ++decompileRequestId
+        val cacheKey = decompileCacheKey(img, target)
+        val cached = decompileCache[cacheKey]
+        decompilerUi = DecompileUiState(
+            open = true,
+            loading = cached == null,
+            target = target,
+            result = cached,
+            statusText = if (cached != null) {
+                statusForDecompile(cached)
+            } else {
+                ""
+            },
+        )
+        if (cached != null) return
+
+        decompileJob?.cancel()
+        decompileJob = viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val home = DecompilerNative.prepareSleighHome(getApplication())
+                    decompiler.init(home)
+                    decompiler.decompile(
+                        sleighHome = home,
+                        imagePath = img.path,
+                        entry = target.entry,
+                        name = target.name,
+                        known = target.known,
+                        sizeHint = target.sizeHint,
+                        timeoutMs = 20_000,
+                        maxIns = 16_384,
+                        requestId = requestId,
+                    )
+                }
+                if (requestId != decompileRequestId || !decompilerUi.open || image?.fingerprint != img.fingerprint || decompilerUi.target?.entry != target.entry) {
+                    return@launch
+                }
+                if (result.status == DecompileResult.STATUS_OK ||
+                    result.status == DecompileResult.STATUS_UNSUPPORTED ||
+                    result.status == DecompileResult.STATUS_NO_CODE
+                ) {
+                    decompileCache[cacheKey] = result
+                }
+                android.util.Log.i("ASVSync", "decompiled entry=${target.entry.toString(16)} request=$requestId spans=${result.spans.size}")
+                decompilerUi = decompilerUi.copy(
+                    loading = false,
+                    result = result,
+                    statusText = statusForDecompile(result),
+                )
+            } catch (_: CancellationException) {
+                if (requestId == decompileRequestId) {
+                    decompilerUi = decompilerUi.copy(
+                        loading = false,
+                        statusText = str(R.string.decompile_cancelled),
+                    )
+                }
+            } catch (t: Throwable) {
+                if (requestId == decompileRequestId && decompilerUi.open) {
+                    decompilerUi = decompilerUi.copy(
+                        loading = false,
+                        statusText = str(R.string.decompile_error),
+                        result = DecompileResult(
+                            status = DecompileResult.STATUS_ERROR,
+                            requestId = requestId,
+                            entry = target.entry,
+                            known = target.known,
+                            name = target.name,
+                            lang = "",
+                            code = "",
+                            diagnostics = t.message.orEmpty(),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun resolveDecompileTarget(function: FunctionItem? = null, address: Long? = null): DecompileTarget? {
+        if (function != null) {
+            return DecompileTarget(
+                entry = function.start,
+                name = function.displayName,
+                known = !function.isExecutableView,
+                sizeHint = function.size.coerceAtLeast(0L),
+            )
+        }
+        val addr = address ?: selectedAddress
+        if (addr != null) {
+            val owner = functionContaining(addr)?.takeIf { !it.isExecutableView }
+            return if (owner != null) {
+                DecompileTarget(owner.start, owner.displayName, true, owner.size.coerceAtLeast(0L))
+            } else {
+                DecompileTarget(
+                    entry = addr,
+                    name = "candidate_${addr.toString(16)}",
+                    known = false,
+                    sizeHint = 0L,
+                )
+            }
+        }
+        val selected = selectedFunction
+        if (selected != null) {
+            return DecompileTarget(
+                selected.start,
+                selected.displayName,
+                !selected.isExecutableView,
+                selected.size.coerceAtLeast(0L),
+            )
+        }
+        return null
+    }
+
+    private fun decompileCacheKey(img: ImageInfo, target: DecompileTarget): String {
+        return listOf(
+            img.fingerprint.ifBlank { img.path },
+            target.entry.toString(16),
+            if (target.known) "known" else "candidate",
+            target.sizeHint.toString(),
+            DecompilerNative.CONFIG_ID,
+        ).joinToString("|")
+    }
+
+    private fun statusForDecompile(result: DecompileResult): String = when (result.status) {
+        DecompileResult.STATUS_OK -> ""
+        DecompileResult.STATUS_TIMEOUT -> str(R.string.decompile_timeout)
+        DecompileResult.STATUS_CANCELLED -> str(R.string.decompile_cancelled)
+        DecompileResult.STATUS_UNSUPPORTED -> str(R.string.decompile_unsupported)
+        DecompileResult.STATUS_NO_CODE -> str(R.string.decompile_no_code)
+        DecompileResult.STATUS_STALE -> str(R.string.decompile_stale)
+        else -> str(R.string.decompile_error)
+    }
+
 
     override fun onCleared() {
         super.onCleared()

@@ -47,6 +47,11 @@
     <string name="installed_disclaimer">仅显示系统允许本应用看见的已安装包（优先桌面启动器可见项）。侧载构建如声明 QUERY_ALL_PACKAGES 可能看到更多，应用商店分发需单独审核该权限，不能保证列出全部。只读 sourceDir / splitSourceDirs，不读私有数据。</string>
     <string name="installed_search">搜索名称或包名</string>
     <string name="installed_count">可见 %1$d 个</string>
+    <string name="installed_loading">正在获取应用列表…</string>
+    <string name="installed_empty">没有可见应用。如果系统需要「读取应用列表」权限，请先授予后再试。</string>
+    <string name="installed_need_permission">这台手机需要先授予「读取应用列表」权限才能显示列表。这不是 Android 17 本身的限制，而是厂商系统的额外权限。</string>
+    <string name="installed_grant">授予权限</string>
+    <string name="installed_open_settings">打开应用设置</string>
     <string name="libs_title_default">可分析的 ARM64 原生库</string>
     <string name="libs_from_apk">来自 APK：%1$s</string>
     <string name="libs_disclaimer">只列出 lib/arm64-v8a 与 lib/arm64 下的 .so。拆分包会单独标明来源。不会预先解压整个安装包，选中后才提取该库。本应用不分析 DEX。</string>
@@ -72,7 +77,6 @@
     <string name="view_region_name">查看区域 %1$s</string>
 
     <string name="cfg_empty">尚无控制流图</string>
-    <string name="cfg_no_function">该地址不属于已知函数，因此不显示控制流图。</string>
     <string name="cfg_truncated">图不完整：%1$s（%2$d 块）</string>
     <string name="cfg_truncated_default">已截断</string>
     <string name="cfg_fit_all">适应全图</string>
@@ -170,4 +174,28 @@
     <string name="err_only_abis">仅发现：%1$s</string>
     <string name="err_dex_ignored">已忽略 DEX/Java 代码，本应用只支持 ARM64 原生库。</string>
     <string name="err_native_only">本应用只支持 ARM64 原生库，不会把 DEX 当作可分析文件。</string>
+
+    <string name="nav_decompile">反编译</string>
+    <string name="cd_nav_decompile">反编译当前函数或地址</string>
+    <string name="action_decompile">反编译</string>
+    <string name="decompile_title">反编译代码</string>
+    <string name="decompile_header">%1$s  %2$s  (%3$s)</string>
+    <string name="decompile_kind_known">已知函数</string>
+    <string name="decompile_kind_candidate">候选</string>
+    <string name="decompile_issue_indirect">间接跳转</string>
+    <string name="decompile_issue_jumptable">跳转表</string>
+    <string name="decompile_empty">没有内容</string>
+    <string name="decompile_busy">正在反编译 %1$s（%2$s）…</string>
+    <string name="decompile_ok">反编译完成（Ghidra C 风格伪代码，不是原始源码）。</string>
+    <string name="decompile_timeout">已超时</string>
+    <string name="decompile_cancelled">已取消</string>
+    <string name="decompile_error">失败</string>
+    <string name="decompile_unsupported">不完整</string>
+    <string name="decompile_no_code">没有代码</string>
+    <string name="decompile_need_target">请先选择一个函数或指令地址。</string>
+    <string name="decompile_need_image">请先打开要分析的库。</string>
+    <string name="decompile_stale">已过期</string>
+
+    <string name="cfg_no_function">该地址不属于已知函数。</string>
 </resources>
+

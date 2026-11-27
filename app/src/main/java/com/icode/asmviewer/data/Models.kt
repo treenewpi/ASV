@@ -81,8 +81,10 @@ data class CfgSnapshot(
     }
 
     fun blockForAddress(address: Long): CfgBlockSnap? =
-        blocks.firstOrNull { b -> b.instructions.any { it.address == address } }
-            ?: blocks.firstOrNull { address >= it.start && address < it.end }
+        blocks.filter { b -> b.instructions.any { it.address == address } }
+            .maxByOrNull { it.start }
+            ?: blocks.filter { !it.unknownTarget && address >= it.start && address < it.end }
+                .maxByOrNull { it.start }
 }
 
 data class SimRegister(val name: String, val value: Long, val known: Boolean)
@@ -214,7 +216,7 @@ fun parseCfgSnapshot(json: String): CfgSnapshot {
         sectionName = bounds?.optString("sectionName").orEmpty(),
         functionEnd = bounds?.optLong("functionEnd") ?: 0L,
         blocks = blocks,
-    )
+    ).let(::canonicalizeViewerCfg)
 }
 
 fun parseSimState(json: String): SimState {

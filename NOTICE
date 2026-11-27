@@ -2,7 +2,8 @@ ASV (ARM64 assembly viewer)
 ===========================
 
 This repository contains the ASV Android application source (Kotlin, resources,
-Gradle) and a prebuilt native library used at runtime.
+Gradle), prebuilt native libraries used at runtime, and AARCH64 SLEIGH language
+files needed by the decompiler view.
 
 Application source
 ------------------
@@ -20,6 +21,14 @@ does not publish engine source, and it does not grant an open-source license
 for that library or for the engine inside it. Do not treat libicode_jni.so as
 being licensed under an MIT, Apache, GPL, or other open-source grant from this
 project.
+
+app/src/main/jniLibs/arm64-v8a/libasv_decompiler.so is a separate precompiled
+shared library used by the C-like decompiler view (load name: asv_decompiler).
+It is also distributed only as a binary. This repository does not publish that
+library's source, and it does not grant an open-source license for it. The
+shipped copy is stripped of ELF debug symbols, with the same caveat as above:
+stripping is not the same as making a binary irreversible.
+
 
 The ELF debug symbol table of the shipped .so was stripped. That does not make
 the binary irreversible or free of all build metadata. In particular, some
@@ -54,5 +63,11 @@ does not claim that the ASV authors can offer Keystone (GPL-2.0) or any other
 component under a different license. Recipients who need to verify license
 compliance for a public distribution should review the corresponding upstream
 terms themselves.
+
+SLEIGH language files
+---------------------
+app/src/main/assets/sleigh/ contains AARCH64 SLEIGH language files from Ghidra
+(ghidra-native 0.6.2). Those files are licensed under the Apache License,
+Version 2.0. See app/src/main/assets/sleigh/NOTICE.txt.
 
 No rights in the proprietary engine are waived.

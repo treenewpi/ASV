@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.DataObject
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Search
@@ -45,10 +46,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -61,7 +59,7 @@ import com.icode.asmviewer.data.ViewMode
 import com.icode.asmviewer.data.ViewerViewModel
 import com.icode.asmviewer.data.formatAddr
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(viewModel: ViewerViewModel) {
     val snackbar = remember { SnackbarHostState() }
@@ -100,7 +98,7 @@ fun MainScreen(viewModel: ViewerViewModel) {
         viewModel.dismissNotice()
     }
 
-    BackHandler(enabled = viewModel.browseScreen != BrowseScreen.Home || viewModel.selectedFunction != null) {
+    BackHandler(enabled = viewModel.decompilerOpen || viewModel.browseScreen != BrowseScreen.Home || viewModel.selectedFunction != null) {
         if (!viewModel.navigateBack()) {
             // stay
         }
@@ -123,7 +121,6 @@ fun MainScreen(viewModel: ViewerViewModel) {
 
     Box(Modifier.fillMaxSize()) {
     Scaffold(
-        modifier = Modifier.semantics { testTagsAsResourceId = true },
         topBar = {
             CenterAlignedTopAppBar(
                 title = {
@@ -147,7 +144,7 @@ fun MainScreen(viewModel: ViewerViewModel) {
                     }
                 },
                 navigationIcon = {
-                    val canBack = viewModel.replayDetailsOpen ||
+                    val canBack = viewModel.decompilerOpen || viewModel.replayDetailsOpen ||
                         viewModel.browseScreen != BrowseScreen.Home ||
                         viewModel.selectedFunction != null
                     IconButton(onClick = { viewModel.navigateBack() }, enabled = canBack, modifier = Modifier.testTag("app_bar_back")) {
@@ -156,6 +153,9 @@ fun MainScreen(viewModel: ViewerViewModel) {
                 },
                 actions = {
                     if (viewModel.browseScreen == BrowseScreen.Functions) {
+                        IconButton(onClick = { viewModel.openDecompiler() }, modifier = Modifier.testTag("decompile_button")) {
+                            Icon(Icons.Filled.DataObject, contentDescription = stringResource(R.string.action_decompile))
+                        }
                         if (viewModel.canJumpBack) {
                             IconButton(onClick = { viewModel.jumpBack() }, modifier = Modifier.testTag("jump_back")) {
                                 Icon(Icons.Filled.History, contentDescription = stringResource(R.string.action_jump_back))
@@ -222,7 +222,10 @@ fun MainScreen(viewModel: ViewerViewModel) {
                     ViewerNavBar(viewModel)
                     NonArm64Hint(viewModel)
                     if (viewModel.selectedFunction == null && viewModel.selectedAddress == null) {
-                        FunctionListPane(viewModel, Modifier.fillMaxSize())
+                        // weight(1f), not fillMaxSize(): this Column also holds the
+                        // nav bar. fillMaxSize() here was unbounded or overflowed
+                        // when leaving CFG (which itself uses weight).
+                        FunctionListPane(viewModel, Modifier.weight(1f))
                     } else {
                         when (viewModel.viewMode) {
                             ViewMode.Flat -> FlatListing(viewModel, Modifier.weight(1f))
@@ -238,6 +241,9 @@ fun MainScreen(viewModel: ViewerViewModel) {
     }
         if (viewModel.replayDetailsOpen) {
             ReplayDetailsPage(viewModel, Modifier.fillMaxSize().zIndex(1f))
+        }
+        if (viewModel.decompilerOpen) {
+            DecompilePage(viewModel, Modifier.fillMaxSize().zIndex(2f))
         }
     }
 }
