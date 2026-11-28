@@ -98,10 +98,8 @@ fun MainScreen(viewModel: ViewerViewModel) {
         viewModel.dismissNotice()
     }
 
-    BackHandler(enabled = viewModel.decompilerOpen || viewModel.browseScreen != BrowseScreen.Home || viewModel.selectedFunction != null) {
-        if (!viewModel.navigateBack()) {
-            // stay
-        }
+    BackHandler(enabled = viewModel.canNavigateBack) {
+        viewModel.navigateBack()
     }
 
     if (viewModel.errorMessage != null) {
@@ -144,9 +142,7 @@ fun MainScreen(viewModel: ViewerViewModel) {
                     }
                 },
                 navigationIcon = {
-                    val canBack = viewModel.decompilerOpen || viewModel.replayDetailsOpen ||
-                        viewModel.browseScreen != BrowseScreen.Home ||
-                        viewModel.selectedFunction != null
+                    val canBack = viewModel.canNavigateBack
                     IconButton(onClick = { viewModel.navigateBack() }, enabled = canBack, modifier = Modifier.testTag("app_bar_back")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
                     }

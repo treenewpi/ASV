@@ -66,7 +66,7 @@ fun ReplayDetailsPage(viewModel: ViewerViewModel, modifier: Modifier = Modifier)
                 },
                 navigationIcon = {
                     IconButton(
-                        onClick = { viewModel.closeReplayDetails() },
+                        onClick = { viewModel.navigateBack() },
                         modifier = Modifier.testTag("replay_details_back"),
                     ) {
                         Icon(

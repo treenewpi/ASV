@@ -141,7 +141,7 @@ fun DecompilePage(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
                     },
                     navigationIcon = {
                         IconButton(
-                            onClick = { viewModel.backFromDecompiler() },
+                            onClick = { viewModel.navigateBack() },
                             modifier = Modifier.testTag("decompile_back"),
                         ) {
                             Icon(

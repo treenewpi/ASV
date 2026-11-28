@@ -13,7 +13,7 @@ analysis engine source, headers, CMake, or static libraries (`.a`). Release
 APKs are not committed; get them from a GitHub Release asset when one is
 published, or build `assembleRelease` locally.
 
-Version: **1.0.20** (versionCode 21). ABI: `arm64-v8a` only. The minimum
+Version: **1.0.21** (versionCode 22). ABI: `arm64-v8a` only. The minimum
 supported OS is Android 8.0 (API 24). Device testing for this release was
 done on a Pixel 6; that is **not** a claim that an API 24 device was tested.
 
@@ -23,6 +23,7 @@ done on a Pixel 6; that is **not** a claim that an API 24 device was tested.
 - The listing, control-flow graph, and decompiler views stay in sync when you switch among them.
 - The control-flow graph draws the whole function and highlights the current block, instead of zooming into a single node.
 - Installed Apps shows a spinner as soon as you open it and loads the list off the main thread (icons load as rows appear). On some vendor Android skins you may also be asked for a “read installed apps” permission before the full list can appear.
+- The system Back button and the in-app back control follow the view stack: they return through the screens you actually opened (function list, listing, CFG, decompiler, replay details, and browse screens) instead of leaving the activity immediately.
 
 ## Screenshots
 
@@ -98,6 +99,10 @@ AARCH64 SLEIGH files live in `app/src/main/assets/sleigh/`.
   binary was stripped of ELF debug symbols; that does **not** mean it cannot
   be reverse engineered, and some third-party path strings may remain. See
   `NOTICE`.
+- 1.0.21 was installed with `adb install -r` on a Pixel 6 (existing app data
+  kept). The launcher name is still ASV and the icon is unchanged. The new
+  system-back view stack was not separately instrumented as a full UI suite
+  in this publish step.
 - 1.0.12 was checked on a Pixel 6: official ELF import, a continuous listing
   that crosses function boundaries in both directions, listing click and
   scroll-only updates of the control-flow graph, an unowned address that did

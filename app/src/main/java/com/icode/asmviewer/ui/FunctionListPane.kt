@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -24,7 +25,7 @@ import com.icode.asmviewer.data.formatHex
 
 @Composable
 fun FunctionListPane(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
-    Column(modifier) {
+    Column(modifier.testTag("function_list")) {
         OutlinedTextField(
             value = viewModel.functionQuery,
             onValueChange = viewModel::setQuery,

@@ -120,6 +120,11 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     private var listingEpoch: Int = 0
     private var listingRaw: List<ListingRow> = emptyList()
     private val jumpHistory = JumpStack()
+    private val viewStack = ViewerBackStack()
+    private var suppressViewRecord = false
+    private var lastNavigateBackAtMs = 0L
+    var canNavigateBack by mutableStateOf(false)
+        private set
     private var pendingRowTap: PendingRowTap? = null
     var doubleTapTimeoutMs: Long = Arm64Bl.DOUBLE_TAP_TIMEOUT_DEFAULT_MS
     private val cfgCache = LinkedHashMap<String, CfgSnapshot>()
@@ -176,6 +181,52 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun refreshJumpBack() {
         canJumpBack = jumpHistory.isNotEmpty
+        refreshCanNavigateBack()
+    }
+
+    private fun currentViewerRoute(): ViewerRoute = when {
+        decompilerUi.open -> ViewerRoute.Decompile
+        replayDetailsOpen -> ViewerRoute.ReplayDetails
+        browseScreen == BrowseScreen.Home -> ViewerRoute.Home
+        browseScreen == BrowseScreen.InstalledApps -> ViewerRoute.InstalledApps
+        browseScreen == BrowseScreen.LibraryPicker -> ViewerRoute.LibraryPicker
+        selectedFunction == null && selectedAddress == null -> ViewerRoute.FunctionList
+        viewMode == ViewMode.Flat -> ViewerRoute.Listing
+        else -> ViewerRoute.Cfg
+    }
+
+    private fun captureViewState(): ViewerBackState = ViewerBackState(
+        route = currentViewerRoute(),
+        viewMode = viewMode,
+        functionStart = selectedFunction?.start,
+        address = selectedAddress,
+        listingAnchor = listingViewportAnchor,
+        listingOffset = listingViewportOffset,
+    )
+
+    private fun recordView() {
+        if (suppressViewRecord) return
+        viewStack.push(captureViewState())
+        refreshCanNavigateBack()
+    }
+
+    private fun refreshCanNavigateBack() {
+        canNavigateBack = viewStack.isNotEmpty ||
+            decompilerUi.open ||
+            replayDetailsOpen ||
+            selectedFunction != null ||
+            selectedAddress != null ||
+            browseScreen != BrowseScreen.Home
+    }
+
+    private inline fun withoutViewRecord(block: () -> Unit) {
+        val prev = suppressViewRecord
+        suppressViewRecord = true
+        try {
+            block()
+        } finally {
+            suppressViewRecord = prev
+        }
     }
 
     fun toggleTheme() { darkTheme = !darkTheme }
@@ -205,10 +256,12 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         listingSelectionInViewport = true
     }
 
-    /** Direct three-view switch: switching is not navigation history. */
+    /** Three-view switch. Recorded for system back so tab changes can be unwound. */
     fun showSynchronizedView(mode: ViewMode) {
         android.util.Log.i("ASVSync", "switch $mode address=${selectedAddress?.toString(16)}")
         val address = selectedAddress
+        val leavingDecompile = decompilerUi.open
+        if (leavingDecompile || viewMode != mode) recordView()
         closeDecompiler()
         viewMode = mode
         if (mode == ViewMode.Flat) {
@@ -217,6 +270,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateViewMode(mode: ViewMode) {
+        if (viewMode != mode) recordView()
         if (viewMode == mode) {
             if (mode == ViewMode.Flat) {
                 val va = selectedAddress ?: selectedFunction?.start
@@ -347,7 +401,9 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
                 pendingLibraries = libs
                 pendingLibraryTitle = str(R.string.libs_from_apk, label)
                 previousBrowse = BrowseScreen.Home
+                recordView()
                 browseScreen = BrowseScreen.LibraryPicker
+                refreshCanNavigateBack()
                 notice = str(R.string.libs_listed_notice, libs.size)
             } catch (t: Throwable) {
                 fail(t)
@@ -392,7 +448,9 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun showInstalledApps() {
         installedAppQuery = ""
+        recordView()
         browseScreen = BrowseScreen.InstalledApps
+        refreshCanNavigateBack()
         // Set loading before the first frame of the list pane so a spinner
         // appears immediately; the actual query runs off the main thread.
         if (installedApps == null) {
@@ -431,7 +489,9 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
                 pendingLibraries = libs
                 pendingLibraryTitle = "${entry.label}（${entry.packageName}）"
                 previousBrowse = BrowseScreen.InstalledApps
+                recordView()
                 browseScreen = BrowseScreen.LibraryPicker
+                refreshCanNavigateBack()
                 notice = str(R.string.libs_installed_notice)
             } catch (t: Throwable) {
                 fail(t)
@@ -458,32 +518,47 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun goHome() {
+        viewStack.clear()
         closeSession()
         pendingLibraries = emptyList()
         pendingLibraryTitle = ""
         browseScreen = BrowseScreen.Home
+        refreshCanNavigateBack()
     }
 
     fun cancelLibraryPick() {
         pendingLibraries = emptyList()
         browseScreen = previousBrowse
+        refreshCanNavigateBack()
     }
 
     fun navigateBack(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastNavigateBackAtMs < 50L) return true
+        lastNavigateBackAtMs = now
+        val prev = viewStack.pop()
+        if (prev != null) {
+            restoreView(prev)
+            return true
+        }
+        // Fallback when a forward navigation was not recorded on the view stack.
         if (decompilerUi.open) {
             backFromDecompiler()
+            refreshCanNavigateBack()
             return true
         }
         if (replayDetailsOpen) {
             closeReplayDetails()
+            refreshCanNavigateBack()
             return true
         }
         if (selectedFunction != null || selectedAddress != null) {
             if (jumpBack()) return true
             clearFunctionSelection()
+            refreshCanNavigateBack()
             return true
         }
-        return when (browseScreen) {
+        val handled = when (browseScreen) {
             BrowseScreen.Functions -> {
                 closeSession()
                 browseScreen = if (pendingLibraries.isNotEmpty()) BrowseScreen.LibraryPicker else BrowseScreen.Home
@@ -499,9 +574,81 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
             }
             BrowseScreen.Home -> false
         }
+        refreshCanNavigateBack()
+        return handled
+    }
+
+    private fun restoreView(state: ViewerBackState) {
+        withoutViewRecord {
+            when (state.route) {
+                ViewerRoute.Home -> {
+                    closeSession()
+                    pendingLibraries = emptyList()
+                    pendingLibraryTitle = ""
+                    browseScreen = BrowseScreen.Home
+                }
+                ViewerRoute.InstalledApps -> {
+                    closeSession()
+                    pendingLibraries = emptyList()
+                    browseScreen = BrowseScreen.InstalledApps
+                }
+                ViewerRoute.LibraryPicker -> {
+                    closeSession()
+                    browseScreen = BrowseScreen.LibraryPicker
+                }
+                ViewerRoute.FunctionList -> {
+                    closeDecompiler()
+                    closeReplayDetails()
+                    browseScreen = BrowseScreen.Functions
+                    if (selectedFunction != null || selectedAddress != null) {
+                        clearFunctionSelection()
+                    }
+                }
+                ViewerRoute.Listing, ViewerRoute.Cfg, ViewerRoute.Decompile, ViewerRoute.ReplayDetails -> {
+                    browseScreen = BrowseScreen.Functions
+                    val wantMode = when (state.route) {
+                        ViewerRoute.Listing -> ViewMode.Flat
+                        ViewerRoute.Cfg -> ViewMode.Cfg
+                        else -> state.viewMode
+                    }
+                    closeDecompiler()
+                    closeReplayDetails()
+                    val fn = state.functionStart?.let { start -> functions.firstOrNull { it.start == start } }
+                        ?: state.address?.let { functionContaining(it) }
+                    if (fn != null) {
+                        if (selectedFunction?.start != fn.start || selectedAddress != (state.address ?: fn.start)) {
+                            selectFunction(fn, focusAddress = state.address, clearHistory = false)
+                        }
+                    } else if (state.address != null) {
+                        navigateToAddress(state.address, recordHistory = false)
+                    }
+                    if (viewMode != wantMode) {
+                        viewMode = wantMode
+                        if (wantMode == ViewMode.Flat) {
+                            val va = state.listingAnchor ?: state.address ?: selectedAddress ?: selectedFunction?.start
+                            if (va != null) ensureListingAround(va)
+                            if (state.listingAnchor != null) listingRestoreOffset = state.listingOffset
+                        } else {
+                            syncCfgAtAddress(state.address ?: selectedAddress)
+                        }
+                    } else if (wantMode == ViewMode.Flat && state.listingAnchor != null) {
+                        ensureListingAround(state.listingAnchor)
+                        listingRestoreOffset = state.listingOffset
+                    }
+                    if (state.route == ViewerRoute.Decompile) {
+                        openDecompiler(function = fn, address = state.address)
+                    }
+                    if (state.route == ViewerRoute.ReplayDetails) {
+                        openReplayDetails()
+                    }
+                }
+            }
+        }
+        refreshCanNavigateBack()
     }
 
     private suspend fun openFileInternal(file: File, builtin: Boolean, label: String) {
+        val originBrowse = browseScreen
         ++cfgRequestId
         analysisJob?.cancel()
         cursor = AnalysisCursor(binary = file.absolutePath + ":" + System.nanoTime(), revision = cursor.revision + 1)
@@ -518,7 +665,6 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         closeDecompiler(clearCache = true)
         jumpHistory.clear()
         pendingRowTap = null
-        refreshJumpBack()
         viewportKind = ViewportRequest.None
         cfgCache.clear()
         resetListing()
@@ -535,12 +681,25 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         functions = list
         browseScreen = BrowseScreen.Functions
         viewMode = ViewMode.Cfg
+        viewStack.clear()
+        val originRoute = when (originBrowse) {
+            BrowseScreen.InstalledApps -> ViewerRoute.InstalledApps
+            BrowseScreen.LibraryPicker -> ViewerRoute.LibraryPicker
+            BrowseScreen.Home -> ViewerRoute.Home
+            BrowseScreen.Functions -> null
+        }
+        if (originRoute != null) viewStack.push(ViewerBackState(originRoute))
+        refreshJumpBack()
         if (!engine.isArm64(handle)) {
             errorMessage = str(R.string.not_arm64_open, engine.archName(handle))
         }
     }
 
     fun selectFunction(item: FunctionItem, focusAddress: Long? = null, clearHistory: Boolean = true) {
+        if (!suppressViewRecord && clearHistory) {
+            viewStack.dropIntraFunctionFrames()
+            recordView()
+        }
         replayReport = null
         replayDetailsOpen = false
         if (selectedFunction?.start != item.start) { snapshot = null; layout = null }
@@ -556,6 +715,9 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearFunctionSelection() {
+        if (!suppressViewRecord && (selectedFunction != null || selectedAddress != null)) {
+            recordView()
+        }
         cancelAnalysis()
         selectedFunction = null
         snapshot = null
@@ -567,6 +729,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         pendingRowTap = null
         refreshJumpBack()
         resetListing()
+        refreshCanNavigateBack()
     }
 
     fun cancelAnalysis() {
@@ -721,6 +884,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
                 val current = selectedAddress
                 val fromMode = viewMode
                 if (current != null && current != plan.targetVa) {
+                    recordView()
                     jumpHistory.push(current, fromMode, plan.targetVa, listingViewportAnchor, listingViewportOffset)
                     refreshJumpBack()
                 }
@@ -743,6 +907,11 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         refreshJumpBack()
         pendingRowTap = null
         if (prev == null) return false
+        val top = viewStack.last
+        if (top != null && top.address == prev.address && top.viewMode == prev.viewMode) {
+            viewStack.pop()
+            refreshCanNavigateBack()
+        }
         navigateToAddress(prev.address, recordHistory = false)
         if (viewMode != prev.viewMode) {
             // Do not resolve a stale viewport from the destination when restoring history.
@@ -784,6 +953,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     fun navigateToAddress(address: Long, recordHistory: Boolean = true) {
         val current = selectedAddress
         if (recordHistory && current != null && current != address) {
+            recordView()
             jumpHistory.push(current, viewMode, address, listingViewportAnchor, listingViewportOffset)
         }
         refreshJumpBack()
@@ -875,10 +1045,15 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openReplayDetails() {
         if (replayReport == null) return
+        if (!replayDetailsOpen) recordView()
         replayDetailsOpen = true
+        refreshCanNavigateBack()
     }
 
-    fun closeReplayDetails() { replayDetailsOpen = false }
+    fun closeReplayDetails() {
+        replayDetailsOpen = false
+        refreshCanNavigateBack()
+    }
 
     private fun closeSession() {
         cancelAnalysis()
@@ -901,6 +1076,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         viewportKind = ViewportRequest.None
         cfgCache.clear()
         resetListing()
+        refreshCanNavigateBack()
     }
 
     fun functionContains(fn: FunctionItem, va: Long): Boolean {
@@ -1033,8 +1209,11 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
 
 
     fun backFromDecompiler() {
-        if (cursor.revision == decompileOpenRevision) closeDecompiler()
-        else showSynchronizedView(viewMode)
+        withoutViewRecord {
+            if (cursor.revision == decompileOpenRevision) closeDecompiler()
+            else showSynchronizedView(viewMode)
+        }
+        refreshCanNavigateBack()
     }
 
     fun closeDecompiler(clearCache: Boolean = false) {
@@ -1047,6 +1226,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         decompileRequestId += 1
         decompilerUi = DecompileUiState(open = false)
         if (clearCache) decompileCache.clear()
+        refreshCanNavigateBack()
     }
 
     fun openDecompiler(function: FunctionItem? = null, address: Long? = null) {
@@ -1055,7 +1235,8 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
             notice = str(R.string.decompile_need_image)
             return
         }
-        val contextAddress = address ?: if (function == null && viewMode == ViewMode.Flat && !decompilerOpen) {
+        val alreadyOpen = decompilerOpen
+        val contextAddress = address ?: if (function == null && viewMode == ViewMode.Flat && !alreadyOpen) {
             resolveCfgSyncAddress(selectedAddress, listingSelectionInViewport, listingViewportAnchor)
         } else selectedAddress
         val target = resolveDecompileTarget(function, if (function == null) contextAddress else null)
@@ -1063,6 +1244,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
             notice = str(R.string.decompile_need_target)
             return
         }
+        if (!alreadyOpen) recordView()
         if (function != null) {
             selectedFunction = function
             selectedAddress = function.start
@@ -1085,6 +1267,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
                 ""
             },
         )
+        refreshCanNavigateBack()
         if (cached != null) return
 
         decompileJob?.cancel()
