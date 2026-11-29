@@ -144,15 +144,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     val filteredFunctions: List<FunctionItem>
-        get() {
-            val q = functionQuery.trim().lowercase()
-            if (q.isEmpty()) return functions
-            return functions.filter {
-                it.displayName.lowercase().contains(q) ||
-                    it.start.toString(16).contains(q) ||
-                    ("0x" + it.start.toString(16)).contains(q)
-            }
-        }
+        get() = filterFunctions(functions, functionQuery)
 
     val replayPathBlocks: Set<Long>
         get() = replayReport?.pathBlocks?.toSet().orEmpty()
@@ -662,6 +654,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         selectedAddress = null
         replayReport = null
         replayDetailsOpen = false
+        functionQuery = ""
         closeDecompiler(clearCache = true)
         jumpHistory.clear()
         pendingRowTap = null
@@ -671,6 +664,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         val handle = withContext(Dispatchers.IO) { engine.open(file.absolutePath) }
         sessionHandle = handle
         val json = withContext(Dispatchers.IO) { engine.listFunctions(handle) }
+        val symbols = withContext(Dispatchers.IO) { readElfFunctionSymbols(file) }
         val (info, list) = parseFunctionList(json)
         image = info.copy(
             isBuiltinSample = builtin,
@@ -678,7 +672,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
             isArm64 = engine.isArm64(handle),
             arch = engine.archName(handle),
         )
-        functions = list
+        functions = prepareFunctionList(list, symbols, info.addressMap.imageBase)
         browseScreen = BrowseScreen.Functions
         viewMode = ViewMode.Cfg
         viewStack.clear()
@@ -787,7 +781,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
                 if (requestId != cfgRequestId || selectedFunction?.start != item.start) {
                     return@launch
                 }
-                val snap = parseCfgSnapshot(json)
+                val snap = parseCfgSnapshot(json).withSharedAutoNames(functions, item)
                 if (cfgCache.size > 16) {
                     val first = cfgCache.keys.first()
                     cfgCache.remove(first)
@@ -1025,7 +1019,14 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
                 val json = withContext(Dispatchers.Default) {
                     engine.replayTo(handle, fn.start, addr, 15_000)
                 }
-                val report = parseReplayReport(json)
+                val report = parseReplayReport(json).let { parsed ->
+                    parsed.copy(
+                        steps = parsed.steps.map { step ->
+                            val operands = IdaNames.rewrite(step.operands, functions)
+                            if (operands == step.operands) step else step.copy(operands = operands)
+                        },
+                    )
+                }
                 replayReport = report
                 replayPanelExpanded = true
                 // Structured reach reports (reached, not reached, infeasible,
@@ -1063,6 +1064,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
         }
         image = null
         functions = emptyList()
+        functionQuery = ""
         selectedFunction = null
         snapshot = null
         layout = null
@@ -1111,7 +1113,8 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun publishListing(raw: List<ListingRow>) {
-        val evicted = ListingMerger.evict(raw, LISTING_MAX_ROWS, selectedAddress)
+        val named = raw.withSharedAutoNames(functions)
+        val evicted = ListingMerger.evict(named, LISTING_MAX_ROWS, selectedAddress)
         listingRaw = evicted.filter { it.kind != ListingKind.FunctionLabel }
         listingRows = ListingMerger.insertFunctionLabels(listingRaw, functions)
     }
@@ -1348,7 +1351,7 @@ class ViewerViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 DecompileTarget(
                     entry = addr,
-                    name = "candidate_${addr.toString(16)}",
+                    name = IdaNames.functionDisplayName("", addr, ""),
                     known = false,
                     sizeHint = 0L,
                 )
