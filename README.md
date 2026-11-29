@@ -13,12 +13,14 @@ analysis engine source, headers, CMake, or static libraries (`.a`). Release
 APKs are not committed; get them from a GitHub Release asset when one is
 published, or build `assembleRelease` locally.
 
-Version: **1.0.21** (versionCode 22). ABI: `arm64-v8a` only. The minimum
-supported OS is Android 8.0 (API 24). Device testing for this release was
+Version: **1.0.22** (versionCode 23). ABI: `arm64-v8a` only. The minimum
+supported OS is Android 8.0 (API 24). Device testing for 1.0.21 was
 done on a Pixel 6; that is **not** a claim that an API 24 device was tested.
+The 1.0.22 name, list-order, and search changes were checked with unit tests.
 
 ## What's new since 1.0.12
 
+- Unnamed functions use IDA-style names (`sub_D2C`: uppercase hex, no `0x`, no extra leading zeros). Unknown data uses `unk_`. The function list shows exports, then other symbols, then `sub_` names, and search filters all three.
 - A decompiler window that shows C-like pseudocode in a style close to Hex-Rays, tied to the current function and instruction.
 - The listing, control-flow graph, and decompiler views stay in sync when you switch among them.
 - The control-flow graph draws the whole function and highlights the current block, instead of zooming into a single node.

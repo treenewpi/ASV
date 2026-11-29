@@ -68,6 +68,7 @@ import com.icode.asmviewer.R
 import com.icode.asmviewer.data.ViewerViewModel
 import com.icode.asmviewer.data.formatAddr
 import com.icode.asmviewer.decompiler.DecompileIssue
+import com.icode.asmviewer.decompiler.alignDecompiledNames
 import com.icode.asmviewer.decompiler.presentDecompiledCode
 import kotlinx.coroutines.launch
 
@@ -89,7 +90,10 @@ fun DecompilePage(viewModel: ViewerViewModel, modifier: Modifier = Modifier) {
     }
     val rawCode = result?.code.orEmpty()
     val presented = remember(rawCode) { presentDecompiledCode(rawCode) }
-    val mapped = remember(rawCode, result?.spans) { mappedCode(rawCode, result?.spans.orEmpty()) }
+    val functions = viewModel.functions
+    val mapped = remember(rawCode, result?.spans, functions) {
+        alignDecompiledNames(mappedCode(rawCode, result?.spans.orEmpty()), functions)
+    }
     val code = mapped.code
     val copyPayload = code
     val addresses = viewModel.cursor.addresses

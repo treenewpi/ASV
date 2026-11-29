@@ -29,7 +29,7 @@ fun FunctionListPane(viewModel: ViewerViewModel, modifier: Modifier = Modifier) 
         OutlinedTextField(
             value = viewModel.functionQuery,
             onValueChange = viewModel::setQuery,
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(12.dp).testTag("function_search"),
             singleLine = true,
             label = { Text(stringResource(R.string.fn_search)) },
         )

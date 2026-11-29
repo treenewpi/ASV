@@ -13,9 +13,7 @@ data class FunctionItem(
     val fromEntry: Boolean,
 ) {
     val displayName: String
-        get() = name.ifBlank {
-            if (source == "executable_view") "view_${start.toString(16)}" else "sub_${start.toString(16)}"
-        }
+        get() = IdaNames.functionDisplayName(name, start, source, fromSymbol)
     val isExecutableView: Boolean get() = source == "executable_view"
 }
 
@@ -144,8 +142,8 @@ fun parseFunctionList(json: String): Pair<ImageInfo, List<FunctionItem>> {
                 ),
             )
         }
-    }.sortedBy { it.start }
-    return info to list
+    }
+    return info to prepareFunctionList(list)
 }
 
 fun parseCfgSnapshot(json: String): CfgSnapshot {
@@ -204,7 +202,12 @@ fun parseCfgSnapshot(json: String): CfgSnapshot {
         }
     }
     return CfgSnapshot(
-        functionName = fn.optString("name"),
+        functionName = IdaNames.functionDisplayName(
+            fn.optString("name"),
+            fn.optLong("start"),
+            fn.optString("source"),
+            fn.optBoolean("fromSymbol"),
+        ),
         functionStart = fn.optLong("start"),
         functionSize = fn.optLong("size"),
         source = fn.optString("source"),
